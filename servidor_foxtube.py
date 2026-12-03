@@ -13,7 +13,8 @@ PIPED_INSTANCES = [
     "https://kavin.rocks",
     "https://adminforge.de",
     "https://private.coffee",
-    "https://ducks.party"
+    "https://ducks.party",
+    "https://tokhmi.xyz"
 ]
 
 def limpiar_id(vid):
@@ -33,9 +34,8 @@ def obtener_url_piped(vid_real):
     for base in PIPED_INSTANCES:
         try:
             req = urllib.request.Request(f"{base}/streams/{vid_real}", headers={"User-Agent": "Mozilla/5.0"})
-            raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+            raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
             data = json.loads(raw)
-            # Busca flujo combinado (video+audio) o el menor MP4 disponible
             for s in data.get("videoStreams", []):
                 if not s.get("videoOnly") and "mp4" in s.get("mimeType", ""):
                     return s.get("url")
@@ -82,7 +82,6 @@ def convertir_en_segundo_plano(vid):
                 os.replace(tmp_file, out_file)
                 return
 
-        # Respaldo final con yt-dlp sin cookies si Piped no respondio
         yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
         raw_mp4 = os.path.join(temp_dir, f"raw_{vid_real}.mp4")
         subprocess.call(["yt-dlp", "--no-part", "--no-playlist", "-f", "18/worst[ext=mp4]/worst", "-o", raw_mp4, yt_url])
@@ -113,15 +112,14 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Piped+Cache Server Online"})
+            self.responder_json({"status": "FoxTube Piped+YTDLP Hybrid Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
-            # Busca primero via Piped API (0 bloqueos 429)
             for base in PIPED_INSTANCES:
                 try:
                     req = urllib.request.Request(f"{base}/search?q={quote(q)}&filter=videos", headers={"User-Agent": "Mozilla/5.0"})
-                    raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+                    raw = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", errors="ignore")
                     data = json.loads(raw)
                     videos = []
                     for item in data.get("items", []):
@@ -140,7 +138,24 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
                         return
                 except Exception:
                     continue
-            self.responder_json([])
+
+            try:
+                cmd = ["yt-dlp", f"ytsearch12:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
+                res = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
+                data = json.loads(res)
+                videos = []
+                for e in data.get("entries", []):
+                    eid = e.get("id", "")
+                    if len(eid) == 11:
+                        videos.append({
+                            "id": eid,
+                            "title": e.get("title", "Sin titulo"),
+                            "author": e.get("uploader", "YouTube"),
+                            "views": str(e.get("view_count") or 0) + " vistas"
+                        })
+                self.responder_json(videos)
+            except Exception:
+                self.responder_json([])
 
         elif parsed.path == "/prepare":
             vid_real = limpiar_id(params.get("id", [""])[0])
@@ -193,5 +208,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube PIPED + CACHE corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube HIBRIDO PIPED+YTDLP corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
