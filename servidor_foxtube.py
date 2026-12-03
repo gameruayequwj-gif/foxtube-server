@@ -13,7 +13,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube H264 Baseline Online"})
+            self.responder_json({"status": "FoxTube Direct NotPipe Mode Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -32,23 +32,14 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
 
         elif parsed.path == "/stream":
             vid = params.get("id", [""])[0]
-            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid}.mp4")
+            out_file = os.path.join(tempfile.gettempdir(), f"direct_{vid}.mp4")
 
             if not os.path.exists(out_file):
-                url_cmd = [
-                    "yt-dlp", "-g",
-                    "--extractor-args", "youtube:player_client=android,ios",
-                    "-f", "18/worst[ext=mp4]/worst",
-                    yt_base + vid
-                ]
-                stream_url = subprocess.check_output(url_cmd).decode("utf-8").splitlines()[0].strip()
                 subprocess.call([
-                    "ffmpeg", "-y", "-i", stream_url,
-                    "-vf", "scale=320:180", "-r", "24",
-                    "-c:v", "libx264", "-preset", "ultrafast",
-                    "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "260k",
-                    "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "64k", "-ac", "2", "-ar", "44100",
-                    "-movflags", "+faststart", out_file
+                    "yt-dlp", "--no-part",
+                    "--extractor-args", "youtube:player_client=android,ios",
+                    "-f", "36/17/worst[height<=240][ext=mp4]/18",
+                    "-o", out_file, yt_base + vid
                 ])
 
             if os.path.exists(out_file):
@@ -79,5 +70,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube H264 Baseline corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube DIRECTO estilo notPipe corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
