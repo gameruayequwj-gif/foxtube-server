@@ -1,7 +1,7 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
-import json, subprocess, urllib.request, os, tempfile, glob, threading
+import json, subprocess, urllib.request, os, tempfile, threading
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
@@ -9,40 +9,46 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 en_proceso = set()
 fallidos = set()
 
+def limpiar_id(vid):
+    if vid.startswith("RD") and len(vid) >= 13:
+        return vid[2:13]
+    return vid
+
 def convertir_en_segundo_plano(vid):
+    vid_real = limpiar_id(vid)
     temp_dir = tempfile.gettempdir()
-    raw_pattern = os.path.join(temp_dir, f"raw_{vid}.%(ext)s")
-    tmp_file = os.path.join(temp_dir, f"tmp_{vid}.mp4")
-    out_file = os.path.join(temp_dir, f"pocket_{vid}.mp4")
+    tmp_file = os.path.join(temp_dir, f"tmp_{vid_real}.mp4")
+    out_file = os.path.join(temp_dir, f"pocket_{vid_real}.mp4")
     yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
     try:
-        subprocess.call([
-            "yt-dlp", "--no-part",
+        url_cmd = [
+            "yt-dlp", "-g", "--no-playlist",
             "--extractor-args", "youtube:player_client=android,ios",
             "-f", "18/worst[ext=mp4]/worst",
-            "-o", raw_pattern, yt_base + vid
+            yt_base + vid_real
+        ]
+        stream_url = subprocess.check_output(url_cmd).decode("utf-8").splitlines()[0].strip()
+
+        res = subprocess.call([
+            "ffmpeg", "-y",
+            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+            "-i", stream_url,
+            "-t", "1800",
+            "-vf", "scale=320:180", "-r", "20",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
+            "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
+            "-movflags", "+faststart", tmp_file
         ])
-        archivos = glob.glob(os.path.join(temp_dir, f"raw_{vid}.*"))
-        if archivos:
-            res = subprocess.call([
-                "ffmpeg", "-y", "-i", archivos[0],
-                "-vf", "scale=320:180", "-r", "24",
-                "-c:v", "libx264", "-preset", "ultrafast",
-                "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "260k",
-                "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "64k", "-ac", "2", "-ar", "44100",
-                "-movflags", "+faststart", tmp_file
-            ])
-            if res == 0 and os.path.exists(tmp_file):
-                os.replace(tmp_file, out_file)
-            else:
-                fallidos.add(vid)
+        if res == 0 and os.path.exists(tmp_file):
+            os.replace(tmp_file, out_file)
         else:
-            fallidos.add(vid)
+            fallidos.add(vid_real)
     except Exception:
-        fallidos.add(vid)
+        fallidos.add(vid_real)
     finally:
-        en_proceso.discard(vid)
+        en_proceso.discard(vid_real)
 
 class FoxTubeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -50,17 +56,20 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Async Background Server Online"})
+            self.responder_json({"status": "FoxTube Mix & Long Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
-            cmd = ["yt-dlp", f"ytsearch10:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
+            cmd = ["yt-dlp", f"ytsearch12:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
             res = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
             data = json.loads(res)
             videos = []
             for e in data.get("entries", []):
+                eid = e.get("id", "")
+                if len(eid) != 11:
+                    continue
                 videos.append({
-                    "id": e.get("id", ""),
+                    "id": eid,
                     "title": e.get("title", "Sin titulo"),
                     "author": e.get("uploader", "YouTube"),
                     "views": str(e.get("view_count") or 0) + " vistas"
@@ -68,23 +77,23 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
             self.responder_json(videos)
 
         elif parsed.path == "/prepare":
-            vid = params.get("id", [""])[0]
-            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid}.mp4")
+            vid_real = limpiar_id(params.get("id", [""])[0])
+            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid_real}.mp4")
 
             if os.path.exists(out_file):
                 self.responder_json({"status": "ready"})
-            elif vid in fallidos:
-                fallidos.discard(vid)
+            elif vid_real in fallidos:
+                fallidos.discard(vid_real)
                 self.responder_json({"status": "error"})
             else:
-                if vid not in en_proceso:
-                    en_proceso.add(vid)
-                    threading.Thread(target=convertir_en_segundo_plano, args=(vid,), daemon=True).start()
+                if vid_real not in en_proceso:
+                    en_proceso.add(vid_real)
+                    threading.Thread(target=convertir_en_segundo_plano, args=(vid_real,), daemon=True).start()
                 self.responder_json({"status": "working"})
 
         elif parsed.path == "/stream":
-            vid = params.get("id", [""])[0]
-            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid}.mp4")
+            vid_real = limpiar_id(params.get("id", [""])[0])
+            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid_real}.mp4")
             if os.path.exists(out_file):
                 size = os.path.getsize(out_file)
                 self.send_response(200)
@@ -95,8 +104,8 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
                     self.wfile.write(f.read())
 
         elif parsed.path == "/thumb":
-            vid = params.get("id", [""])[0]
-            url_img = "https://" + "i." + "ytimg" + ".com/vi/" + vid + "/mqdefault.jpg"
+            vid_real = limpiar_id(params.get("id", [""])[0])
+            url_img = "https://" + "i." + "ytimg" + ".com/vi/" + vid_real + "/mqdefault.jpg"
             img = urllib.request.urlopen(url_img).read()
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
@@ -113,5 +122,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube ASYNC corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube MIX Y VIDEOS LARGOS corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
