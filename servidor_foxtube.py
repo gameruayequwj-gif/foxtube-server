@@ -1,19 +1,46 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
-import json, subprocess, urllib.request, os, tempfile
+import json, subprocess, urllib.request, os, tempfile, glob
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
+
+def preparar_video(vid):
+    temp_dir = tempfile.gettempdir()
+    raw_pattern = os.path.join(temp_dir, f"raw_{vid}.%(ext)s")
+    tmp_file = os.path.join(temp_dir, f"tmp_{vid}.mp4")
+    out_file = os.path.join(temp_dir, f"pocket_{vid}.mp4")
+    yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
+
+    if not os.path.exists(out_file):
+        subprocess.call([
+            "yt-dlp", "--no-part",
+            "--extractor-args", "youtube:player_client=android,ios",
+            "-f", "18/worst[ext=mp4]/worst",
+            "-o", raw_pattern, yt_base + vid
+        ])
+        archivos = glob.glob(os.path.join(temp_dir, f"raw_{vid}.*"))
+        if archivos:
+            res = subprocess.call([
+                "ffmpeg", "-y", "-i", archivos[0],
+                "-vf", "scale=320:180", "-r", "24",
+                "-c:v", "libx264", "-preset", "ultrafast",
+                "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "260k",
+                "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "64k", "-ac", "2", "-ar", "44100",
+                "-movflags", "+faststart", tmp_file
+            ])
+            if res == 0 and os.path.exists(tmp_file):
+                os.replace(tmp_file, out_file)
+    return out_file if os.path.exists(out_file) else None
 
 class FoxTubeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
-        yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Direct NotPipe Mode Online"})
+            self.responder_json({"status": "FoxTube H264 Pocket Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -30,19 +57,15 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
                 })
             self.responder_json(videos)
 
+        elif parsed.path == "/prepare":
+            vid = params.get("id", [""])[0]
+            ok = preparar_video(vid) is not None
+            self.responder_json({"ok": ok})
+
         elif parsed.path == "/stream":
             vid = params.get("id", [""])[0]
-            out_file = os.path.join(tempfile.gettempdir(), f"direct_{vid}.mp4")
-
-            if not os.path.exists(out_file):
-                subprocess.call([
-                    "yt-dlp", "--no-part",
-                    "--extractor-args", "youtube:player_client=android,ios",
-                    "-f", "36/17/worst[height<=240][ext=mp4]/18",
-                    "-o", out_file, yt_base + vid
-                ])
-
-            if os.path.exists(out_file):
+            out_file = preparar_video(vid)
+            if out_file:
                 size = os.path.getsize(out_file)
                 self.send_response(200)
                 self.send_header("Content-Type", "video/mp4")
@@ -70,5 +93,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube DIRECTO estilo notPipe corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube H264 Pocket corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
