@@ -1,19 +1,22 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
-import json, subprocess, urllib.request, os, tempfile, glob
+import json, subprocess, urllib.request, os, tempfile, glob, threading
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
-def preparar_video(vid):
+en_proceso = set()
+fallidos = set()
+
+def convertir_en_segundo_plano(vid):
     temp_dir = tempfile.gettempdir()
     raw_pattern = os.path.join(temp_dir, f"raw_{vid}.%(ext)s")
     tmp_file = os.path.join(temp_dir, f"tmp_{vid}.mp4")
     out_file = os.path.join(temp_dir, f"pocket_{vid}.mp4")
     yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
-    if not os.path.exists(out_file):
+    try:
         subprocess.call([
             "yt-dlp", "--no-part",
             "--extractor-args", "youtube:player_client=android,ios",
@@ -32,7 +35,14 @@ def preparar_video(vid):
             ])
             if res == 0 and os.path.exists(tmp_file):
                 os.replace(tmp_file, out_file)
-    return out_file if os.path.exists(out_file) else None
+            else:
+                fallidos.add(vid)
+        else:
+            fallidos.add(vid)
+    except Exception:
+        fallidos.add(vid)
+    finally:
+        en_proceso.discard(vid)
 
 class FoxTubeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -40,7 +50,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube H264 Pocket Server Online"})
+            self.responder_json({"status": "FoxTube Async Background Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -59,13 +69,23 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
 
         elif parsed.path == "/prepare":
             vid = params.get("id", [""])[0]
-            ok = preparar_video(vid) is not None
-            self.responder_json({"ok": ok})
+            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid}.mp4")
+
+            if os.path.exists(out_file):
+                self.responder_json({"status": "ready"})
+            elif vid in fallidos:
+                fallidos.discard(vid)
+                self.responder_json({"status": "error"})
+            else:
+                if vid not in en_proceso:
+                    en_proceso.add(vid)
+                    threading.Thread(target=convertir_en_segundo_plano, args=(vid,), daemon=True).start()
+                self.responder_json({"status": "working"})
 
         elif parsed.path == "/stream":
             vid = params.get("id", [""])[0]
-            out_file = preparar_video(vid)
-            if out_file:
+            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid}.mp4")
+            if os.path.exists(out_file):
                 size = os.path.getsize(out_file)
                 self.send_response(200)
                 self.send_header("Content-Type", "video/mp4")
@@ -93,5 +113,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube H264 Pocket corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube ASYNC corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
