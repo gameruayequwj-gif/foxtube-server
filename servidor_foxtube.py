@@ -1,6 +1,6 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 import json, subprocess, urllib.request, os, tempfile, threading, glob
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -9,10 +9,12 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 en_proceso = set()
 fallidos = set()
 
-COOKIE_FILE = os.path.join(tempfile.gettempdir(), "yt_cookies.txt")
-if os.environ.get("YT_COOKIES"):
-    with open(COOKIE_FILE, "w", encoding="utf-8") as cf:
-        cf.write(os.environ.get("YT_COOKIES"))
+PIPED_INSTANCES = [
+    "https://kavin.rocks",
+    "https://adminforge.de",
+    "https://private.coffee",
+    "https://ducks.party"
+]
 
 def limpiar_id(vid):
     if vid.startswith("RD") and len(vid) >= 13:
@@ -22,58 +24,84 @@ def limpiar_id(vid):
 def limpiar_cache_viejo(temp_dir):
     try:
         archivos = sorted(glob.glob(os.path.join(temp_dir, "pocket_*.mp4")), key=os.path.getmtime)
-        while len(archivos) > 25:
+        while len(archivos) > 40:
             os.remove(archivos.pop(0))
     except Exception:
         pass
 
-def descargar_crudo(vid_real, raw_pattern):
-    yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
-    estrategias = [
-        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=android_vr", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=ios", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=mweb", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
-    ]
-    for cmd in estrategias:
-        if os.path.exists(COOKIE_FILE):
-            cmd.insert(1, "--cookies")
-            cmd.insert(2, COOKIE_FILE)
-        subprocess.call(cmd)
-        encontrados = glob.glob(raw_pattern.replace("%(ext)s", "*"))
-        validos = [f for f in encontrados if os.path.getsize(f) > 10000]
-        if validos:
-            return validos[0]
+def obtener_url_piped(vid_real):
+    for base in PIPED_INSTANCES:
+        try:
+            req = urllib.request.Request(f"{base}/streams/{vid_real}", headers={"User-Agent": "Mozilla/5.0"})
+            raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+            data = json.loads(raw)
+            # Busca flujo combinado (video+audio) o el menor MP4 disponible
+            for s in data.get("videoStreams", []):
+                if not s.get("videoOnly") and "mp4" in s.get("mimeType", ""):
+                    return s.get("url")
+            for s in data.get("videoStreams", []):
+                if "mp4" in s.get("mimeType", "") and s.get("height", 999) <= 360:
+                    audios = data.get("audioStreams", [])
+                    if audios:
+                        return (s.get("url"), audios[0].get("url"))
+        except Exception:
+            continue
     return None
 
 def convertir_en_segundo_plano(vid):
     vid_real = limpiar_id(vid)
     temp_dir = tempfile.gettempdir()
     limpiar_cache_viejo(temp_dir)
-    raw_pattern = os.path.join(temp_dir, f"raw_{vid_real}.%(ext)s")
     tmp_file = os.path.join(temp_dir, f"tmp_{vid_real}.mp4")
     out_file = os.path.join(temp_dir, f"pocket_{vid_real}.mp4")
 
     try:
-        archivo_crudo = descargar_crudo(vid_real, raw_pattern)
-        if archivo_crudo:
+        fuente = obtener_url_piped(vid_real)
+        if fuente:
+            if isinstance(fuente, tuple):
+                v_url, a_url = fuente
+                cmd = [
+                    "ffmpeg", "-y", "-i", v_url, "-i", a_url,
+                    "-t", "1800", "-vf", "scale=320:180", "-r", "20",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
+                    "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
+                    "-movflags", "+faststart", tmp_file
+                ]
+            else:
+                cmd = [
+                    "ffmpeg", "-y", "-i", fuente,
+                    "-t", "1800", "-vf", "scale=320:180", "-r", "20",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
+                    "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
+                    "-movflags", "+faststart", tmp_file
+                ]
+            res = subprocess.call(cmd)
+            if res == 0 and os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 10000:
+                os.replace(tmp_file, out_file)
+                return
+
+        # Respaldo final con yt-dlp sin cookies si Piped no respondio
+        yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
+        raw_mp4 = os.path.join(temp_dir, f"raw_{vid_real}.mp4")
+        subprocess.call(["yt-dlp", "--no-part", "--no-playlist", "-f", "18/worst[ext=mp4]/worst", "-o", raw_mp4, yt_url])
+        if os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 10000:
             res = subprocess.call([
-                "ffmpeg", "-y", "-i", archivo_crudo,
-                "-t", "1800",
-                "-vf", "scale=320:180", "-r", "20",
+                "ffmpeg", "-y", "-i", raw_mp4,
+                "-t", "1800", "-vf", "scale=320:180", "-r", "20",
                 "-c:v", "libx264", "-preset", "ultrafast",
                 "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
                 "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
                 "-movflags", "+faststart", tmp_file
             ])
-            for f in glob.glob(os.path.join(temp_dir, f"raw_{vid_real}.*")):
-                try: os.remove(f)
-                except Exception: pass
+            try: os.remove(raw_mp4)
+            except Exception: pass
             if res == 0 and os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 10000:
                 os.replace(tmp_file, out_file)
-            else:
-                fallidos.add(vid_real)
-        else:
-            fallidos.add(vid_real)
+                return
+
+        fallidos.add(vid_real)
     except Exception:
         fallidos.add(vid_real)
     finally:
@@ -85,31 +113,34 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Cookies+AndroidVR Online"})
+            self.responder_json({"status": "FoxTube Piped+Cache Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
-            try:
-                cmd = ["yt-dlp", f"ytsearch12:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
-                if os.path.exists(COOKIE_FILE):
-                    cmd.insert(1, "--cookies")
-                    cmd.insert(2, COOKIE_FILE)
-                res = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
-                data = json.loads(res)
-                videos = []
-                for e in data.get("entries", []):
-                    eid = e.get("id", "")
-                    if len(eid) != 11:
-                        continue
-                    videos.append({
-                        "id": eid,
-                        "title": e.get("title", "Sin titulo"),
-                        "author": e.get("uploader", "YouTube"),
-                        "views": str(e.get("view_count") or 0) + " vistas"
-                    })
-                self.responder_json(videos)
-            except Exception:
-                self.responder_json([])
+            # Busca primero via Piped API (0 bloqueos 429)
+            for base in PIPED_INSTANCES:
+                try:
+                    req = urllib.request.Request(f"{base}/search?q={quote(q)}&filter=videos", headers={"User-Agent": "Mozilla/5.0"})
+                    raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+                    data = json.loads(raw)
+                    videos = []
+                    for item in data.get("items", []):
+                        url_v = item.get("url", "")
+                        if "v=" in url_v:
+                            eid = url_v.split("v=")[-1][:11]
+                            if len(eid) == 11:
+                                videos.append({
+                                    "id": eid,
+                                    "title": item.get("title", "Sin titulo"),
+                                    "author": item.get("uploaderName", "YouTube"),
+                                    "views": str(item.get("views") or 0) + " vistas"
+                                })
+                    if videos:
+                        self.responder_json(videos[:12])
+                        return
+                except Exception:
+                    continue
+            self.responder_json([])
 
         elif parsed.path == "/prepare":
             vid_real = limpiar_id(params.get("id", [""])[0])
@@ -162,5 +193,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube COOKIES+ANDROID_VR corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube PIPED + CACHE corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
