@@ -1,7 +1,7 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
-import json, subprocess, urllib.request, os, tempfile, threading, glob, time
+import json, subprocess, urllib.request, os, tempfile, threading, glob
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
@@ -22,11 +22,52 @@ def limpiar_cache_viejo(temp_dir):
     except Exception:
         pass
 
-def intentar_descarga(yt_url, raw_pattern):
+def obtener_stream_invidious(vid):
+    instancias = [
+        "https://nadeko.net",
+        "https://nerdvpn.de",
+        "https://datura.network",
+        "https://privacyredirect.com"
+    ]
+    for base in instancias:
+        try:
+            req = urllib.request.Request(
+                f"{base}/api/v1/videos/{vid}",
+                headers={"User-Agent": "Mozilla/5.0"}
+            )
+            raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+            data = json.loads(raw)
+            for fmt in data.get("formatStreams", []):
+                if "mp4" in fmt.get("type", ""):
+                    return fmt.get("url")
+        except Exception:
+            continue
+    return None
+
+def descargar_crudo(vid_real, raw_pattern):
+    yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
+    out_mp4 = raw_pattern.replace("%(ext)s", "mp4")
+
+    # 1. Primero intenta via Invidious (evita bloqueo anti-bot de YouTube en Render)
+    url_inv = obtener_stream_invidious(vid_real)
+    if url_inv:
+        try:
+            req = urllib.request.Request(url_inv, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=25) as resp, open(out_mp4, "wb") as f:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000:
+                return out_mp4
+        except Exception:
+            pass
+
+    # 2. Respaldo con yt-dlp
     estrategias = [
         ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=tv_embedded,web", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "-f", "worstvideo[height<=360]+worstaudio/worst", "--merge-output-format", "mp4", "-o", raw_pattern, yt_url]
+        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=tv_embedded", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
     ]
     for cmd in estrategias:
         subprocess.call(cmd)
@@ -43,10 +84,9 @@ def convertir_en_segundo_plano(vid):
     raw_pattern = os.path.join(temp_dir, f"raw_{vid_real}.%(ext)s")
     tmp_file = os.path.join(temp_dir, f"tmp_{vid_real}.mp4")
     out_file = os.path.join(temp_dir, f"pocket_{vid_real}.mp4")
-    yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
 
     try:
-        archivo_crudo = intentar_descarga(yt_url, raw_pattern)
+        archivo_crudo = descargar_crudo(vid_real, raw_pattern)
         if archivo_crudo:
             res = subprocess.call([
                 "ffmpeg", "-y", "-i", archivo_crudo,
@@ -77,7 +117,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Ultra-Stable Server Online"})
+            self.responder_json({"status": "FoxTube Invidious+YTDLP Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -144,11 +184,12 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
     def responder_json(self, obj):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube ULTRA ESTABLE corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube INVIDIOUS + YTDLP corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
