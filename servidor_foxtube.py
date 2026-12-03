@@ -9,6 +9,11 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 en_proceso = set()
 fallidos = set()
 
+COOKIE_FILE = os.path.join(tempfile.gettempdir(), "yt_cookies.txt")
+if os.environ.get("YT_COOKIES"):
+    with open(COOKIE_FILE, "w", encoding="utf-8") as cf:
+        cf.write(os.environ.get("YT_COOKIES"))
+
 def limpiar_id(vid):
     if vid.startswith("RD") and len(vid) >= 13:
         return vid[2:13]
@@ -26,10 +31,13 @@ def descargar_crudo(vid_real, raw_pattern):
     yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
     estrategias = [
         ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=android_vr", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "--js-runtimes", "node", "--remote-components", "ejs:github", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
+        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=ios", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
+        ["yt-dlp", "--no-part", "--no-playlist", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=mweb", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
     ]
     for cmd in estrategias:
+        if os.path.exists(COOKIE_FILE):
+            cmd.insert(1, "--cookies")
+            cmd.insert(2, COOKIE_FILE)
         subprocess.call(cmd)
         encontrados = glob.glob(raw_pattern.replace("%(ext)s", "*"))
         validos = [f for f in encontrados if os.path.getsize(f) > 10000]
@@ -77,12 +85,15 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube AndroidVR Server Online"})
+            self.responder_json({"status": "FoxTube Cookies+AndroidVR Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
             try:
                 cmd = ["yt-dlp", f"ytsearch12:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
+                if os.path.exists(COOKIE_FILE):
+                    cmd.insert(1, "--cookies")
+                    cmd.insert(2, COOKIE_FILE)
                 res = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
                 data = json.loads(res)
                 videos = []
@@ -151,5 +162,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube ANDROID_VR corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube COOKIES+ANDROID_VR corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
