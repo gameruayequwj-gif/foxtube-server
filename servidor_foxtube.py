@@ -9,6 +9,11 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 en_proceso = set()
 fallidos = set()
 
+COOKIE_FILE = os.path.join(tempfile.gettempdir(), "yt_cookies.txt")
+if os.environ.get("YT_COOKIES"):
+    with open(COOKIE_FILE, "w", encoding="utf-8") as cf:
+        cf.write(os.environ.get("YT_COOKIES"))
+
 def limpiar_id(vid):
     if vid.startswith("RD") and len(vid) >= 13:
         return vid[2:13]
@@ -22,60 +27,16 @@ def limpiar_cache_viejo(temp_dir):
     except Exception:
         pass
 
-def obtener_stream_invidious(vid):
-    instancias = [
-        "https://nadeko.net",
-        "https://nerdvpn.de",
-        "https://datura.network",
-        "https://privacyredirect.com"
-    ]
-    for base in instancias:
-        try:
-            req = urllib.request.Request(
-                f"{base}/api/v1/videos/{vid}",
-                headers={"User-Agent": "Mozilla/5.0"}
-            )
-            raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
-            data = json.loads(raw)
-            for fmt in data.get("formatStreams", []):
-                if "mp4" in fmt.get("type", ""):
-                    return fmt.get("url")
-        except Exception:
-            continue
-    return None
-
 def descargar_crudo(vid_real, raw_pattern):
     yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
-    out_mp4 = raw_pattern.replace("%(ext)s", "mp4")
-
-    # 1. Primero intenta via Invidious (evita bloqueo anti-bot de YouTube en Render)
-    url_inv = obtener_stream_invidious(vid_real)
-    if url_inv:
-        try:
-            req = urllib.request.Request(url_inv, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=25) as resp, open(out_mp4, "wb") as f:
-                while True:
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-            if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000:
-                return out_mp4
-        except Exception:
-            pass
-
-    # 2. Respaldo con yt-dlp
-    estrategias = [
-        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url],
-        ["yt-dlp", "--no-part", "--no-playlist", "--extractor-args", "youtube:player_client=tv_embedded", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
-    ]
-    for cmd in estrategias:
-        subprocess.call(cmd)
-        encontrados = glob.glob(raw_pattern.replace("%(ext)s", "*"))
-        validos = [f for f in encontrados if os.path.getsize(f) > 10000]
-        if validos:
-            return validos[0]
-    return None
+    cmd = ["yt-dlp", "--no-part", "--no-playlist", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
+    if os.path.exists(COOKIE_FILE):
+        cmd.insert(1, "--cookies")
+        cmd.insert(2, COOKIE_FILE)
+    subprocess.call(cmd)
+    encontrados = glob.glob(raw_pattern.replace("%(ext)s", "*"))
+    validos = [f for f in encontrados if os.path.getsize(f) > 10000]
+    return validos[0] if validos else None
 
 def convertir_en_segundo_plano(vid):
     vid_real = limpiar_id(vid)
@@ -117,12 +78,15 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Invidious+YTDLP Server Online"})
+            self.responder_json({"status": "FoxTube Authenticated Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
             try:
                 cmd = ["yt-dlp", f"ytsearch12:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
+                if os.path.exists(COOKIE_FILE):
+                    cmd.insert(1, "--cookies")
+                    cmd.insert(2, COOKIE_FILE)
                 res = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
                 data = json.loads(res)
                 videos = []
@@ -191,5 +155,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube INVIDIOUS + YTDLP corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube CON COOKIES corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
