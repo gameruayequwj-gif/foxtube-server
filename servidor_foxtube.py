@@ -14,7 +14,12 @@ def preparar_video(vid):
     yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
     if not os.path.exists(ready_file):
-        subprocess.call(["yt-dlp", "--no-part", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_base + vid])
+        subprocess.call([
+            "yt-dlp", "--no-part",
+            "--extractor-args", "youtube:player_client=android,ios,web",
+            "-f", "18/worst[ext=mp4]/worst",
+            "-o", raw_pattern, yt_base + vid
+        ])
         archivos = glob.glob(os.path.join(temp_dir, f"raw_{vid}.*"))
         if archivos:
             res = subprocess.call([
