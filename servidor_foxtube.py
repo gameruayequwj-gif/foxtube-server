@@ -1,32 +1,19 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
-import json, subprocess, urllib.request, os, tempfile
+import json, subprocess, urllib.request, os
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
-
-def preparar_video(vid):
-    temp_dir = tempfile.gettempdir()
-    ready_file = os.path.join(temp_dir, f"pocket_{vid}.mp4")
-    yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
-
-    if not os.path.exists(ready_file):
-        subprocess.call([
-            "yt-dlp", "--no-part",
-            "--extractor-args", "youtube:player_client=android,ios",
-            "-f", "18/worst[ext=mp4]/best[ext=mp4]",
-            "-o", ready_file, yt_base + vid
-        ])
-    return ready_file if os.path.exists(ready_file) else None
 
 class FoxTubeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
+        yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Fast Server Online"})
+            self.responder_json({"status": "FoxTube Live Stream Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -43,22 +30,41 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
                 })
             self.responder_json(videos)
 
-        elif parsed.path == "/prepare":
-            vid = params.get("id", [""])[0]
-            archivo = preparar_video(vid)
-            self.responder_json({"ok": archivo is not None})
-
         elif parsed.path == "/stream":
             vid = params.get("id", [""])[0]
-            ready_file = preparar_video(vid)
-            if ready_file:
-                size = os.path.getsize(ready_file)
-                self.send_response(200)
-                self.send_header("Content-Type", "video/mp4")
-                self.send_header("Content-Length", str(size))
-                self.end_headers()
-                with open(ready_file, "rb") as f:
-                    self.wfile.write(f.read())
+            # 1. Obtiene la URL directa del flujo ligero de YouTube en 1 segundo
+            url_cmd = [
+                "yt-dlp", "-g",
+                "--extractor-args", "youtube:player_client=android,ios",
+                "-f", "18/worst[ext=mp4]/worst",
+                yt_base + vid
+            ]
+            stream_url = subprocess.check_output(url_cmd).decode("utf-8").splitlines()[0].strip()
+
+            # 2. Hace streaming en vivo con FFmpeg a 3GP 320x180 (igual que notPipe)
+            self.send_response(200)
+            self.send_header("Content-Type", "video/3gpp")
+            self.end_headers()
+
+            ff_cmd = [
+                "ffmpeg", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+                "-i", stream_url,
+                "-vf", "scale=320:180", "-r", "20",
+                "-c:v", "mpeg4", "-b:v", "260k",
+                "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-ar", "22050",
+                "-f", "3gp", "pipe:1"
+            ]
+            proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                while True:
+                    chunk = proc.stdout.read(16384)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            except Exception:
+                pass
+            finally:
+                proc.kill()
 
         elif parsed.path == "/thumb":
             vid = params.get("id", [""])[0]
@@ -79,5 +85,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube RAPIDO corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube STREAMING EN VIVO corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
