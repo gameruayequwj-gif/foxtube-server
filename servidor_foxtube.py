@@ -1,36 +1,23 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
-import json, subprocess, urllib.request, os, tempfile, glob
+import json, subprocess, urllib.request, os, tempfile
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
 def preparar_video(vid):
     temp_dir = tempfile.gettempdir()
-    raw_pattern = os.path.join(temp_dir, f"raw_{vid}.%(ext)s")
-    tmp_file = os.path.join(temp_dir, f"tmp_{vid}.mp4")
     ready_file = os.path.join(temp_dir, f"pocket_{vid}.mp4")
     yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
     if not os.path.exists(ready_file):
         subprocess.call([
             "yt-dlp", "--no-part",
-            "--extractor-args", "youtube:player_client=android,ios,web",
-            "-f", "18/worst[ext=mp4]/worst",
-            "-o", raw_pattern, yt_base + vid
+            "--extractor-args", "youtube:player_client=android,ios",
+            "-f", "18/worst[ext=mp4]/best[ext=mp4]",
+            "-o", ready_file, yt_base + vid
         ])
-        archivos = glob.glob(os.path.join(temp_dir, f"raw_{vid}.*"))
-        if archivos:
-            res = subprocess.call([
-                "ffmpeg", "-y", "-i", archivos[0],
-                "-vf", "scale=320:180", "-r", "24",
-                "-c:v", "libx264", "-preset", "ultrafast", "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "280k",
-                "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "64k", "-ac", "2", "-ar", "44100",
-                "-movflags", "+faststart", tmp_file
-            ])
-            if res == 0 and os.path.exists(tmp_file):
-                os.replace(tmp_file, ready_file)
     return ready_file if os.path.exists(ready_file) else None
 
 class FoxTubeHandler(BaseHTTPRequestHandler):
@@ -39,7 +26,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Server Online"})
+            self.responder_json({"status": "FoxTube Fast Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -92,5 +79,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube Nube corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube RAPIDO corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
