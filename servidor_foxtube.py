@@ -13,7 +13,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         yt_base = "https://" + "www." + "youtube" + ".com/watch?v="
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Live Stream Online"})
+            self.responder_json({"status": "FoxTube TS Stream Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -32,7 +32,6 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
 
         elif parsed.path == "/stream":
             vid = params.get("id", [""])[0]
-            # 1. Obtiene la URL directa del flujo ligero de YouTube en 1 segundo
             url_cmd = [
                 "yt-dlp", "-g",
                 "--extractor-args", "youtube:player_client=android,ios",
@@ -41,18 +40,18 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
             ]
             stream_url = subprocess.check_output(url_cmd).decode("utf-8").splitlines()[0].strip()
 
-            # 2. Hace streaming en vivo con FFmpeg a 3GP 320x180 (igual que notPipe)
             self.send_response(200)
-            self.send_header("Content-Type", "video/3gpp")
+            self.send_header("Content-Type", "video/mp2t")
             self.end_headers()
 
             ff_cmd = [
                 "ffmpeg", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
                 "-i", stream_url,
                 "-vf", "scale=320:180", "-r", "20",
-                "-c:v", "mpeg4", "-b:v", "260k",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "240k",
                 "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-ar", "22050",
-                "-f", "3gp", "pipe:1"
+                "-f", "mpegts", "pipe:1"
             ]
             proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
@@ -85,5 +84,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube STREAMING EN VIVO corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube MPEG-TS STREAMING corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
