@@ -29,7 +29,14 @@ def limpiar_cache_viejo(temp_dir):
 
 def descargar_crudo(vid_real, raw_pattern):
     yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
-    cmd = ["yt-dlp", "--no-part", "--no-playlist", "-f", "18/worst[ext=mp4]/worst", "-o", raw_pattern, yt_url]
+    cmd = [
+        "yt-dlp",
+        "--js-runtimes", "node",
+        "--remote-components", "ejs:github",
+        "--no-part", "--no-playlist",
+        "-f", "18/worst[ext=mp4]/worst",
+        "-o", raw_pattern, yt_url
+    ]
     if os.path.exists(COOKIE_FILE):
         cmd.insert(1, "--cookies")
         cmd.insert(2, COOKIE_FILE)
@@ -78,7 +85,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Authenticated Server Online"})
+            self.responder_json({"status": "FoxTube NodeJS+EJS Server Online"})
 
         elif parsed.path == "/search":
             q = params.get("q", ["musica"])[0]
@@ -155,5 +162,5 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube CON COOKIES corriendo en puerto {puerto}...")
+print(f"Servidor FoxTube NODEJS+EJS corriendo en puerto {puerto}...")
 ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
