@@ -17,196 +17,173 @@ PIPED_INSTANCES = [
     "https://tokhmi.xyz"
 ]
 
-def limpiar_id(vid):
-    if vid.startswith("RD") and len(vid) >= 13:
-        return vid[2:13]
-    return vid
+def get_cookie_args():
+    if os.path.exists("/etc/secrets/cookies.txt"):
+        return ["--cookies", "/etc/secrets/cookies.txt"]
+    if os.path.exists("cookies.txt"):
+        return ["--cookies", "cookies.txt"]
+    return []
 
-def limpiar_cache_viejo(temp_dir):
+def descargar_en_fondo(video_id, salida_mp4):
+    if video_id in en_proceso:
+        return
+    en_proceso.add(video_id)
+    fallidos.discard(video_id)
     try:
-        archivos = sorted(glob.glob(os.path.join(temp_dir, "pocket_*.mp4")), key=os.path.getmtime)
-        while len(archivos) > 40:
-            os.remove(archivos.pop(0))
-    except Exception:
-        pass
-
-def obtener_url_piped(vid_real):
-    for base in PIPED_INSTANCES:
-        try:
-            req = urllib.request.Request(f"{base}/streams/{vid_real}", headers={"User-Agent": "Mozilla/5.0"})
-            raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
-            data = json.loads(raw)
-            for s in data.get("videoStreams", []):
-                if not s.get("videoOnly") and "mp4" in s.get("mimeType", ""):
-                    return s.get("url")
-            for s in data.get("videoStreams", []):
-                if "mp4" in s.get("mimeType", "") and s.get("height", 999) <= 360:
-                    audios = data.get("audioStreams", [])
-                    if audios:
-                        return (s.get("url"), audios[0].get("url"))
-        except Exception:
-            continue
-    return None
-
-def convertir_en_segundo_plano(vid):
-    vid_real = limpiar_id(vid)
-    temp_dir = tempfile.gettempdir()
-    limpiar_cache_viejo(temp_dir)
-    tmp_file = os.path.join(temp_dir, f"tmp_{vid_real}.mp4")
-    out_file = os.path.join(temp_dir, f"pocket_{vid_real}.mp4")
-
-    try:
-        fuente = obtener_url_piped(vid_real)
-        if fuente:
-            if isinstance(fuente, tuple):
-                v_url, a_url = fuente
-                cmd = [
-                    "ffmpeg", "-y", "-i", v_url, "-i", a_url,
-                    "-t", "1800", "-vf", "scale=320:180", "-r", "20",
-                    "-c:v", "libx264", "-preset", "ultrafast",
-                    "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
-                    "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
-                    "-movflags", "+faststart", tmp_file
-                ]
-            else:
-                cmd = [
-                    "ffmpeg", "-y", "-i", fuente,
-                    "-t", "1800", "-vf", "scale=320:180", "-r", "20",
-                    "-c:v", "libx264", "-preset", "ultrafast",
-                    "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
-                    "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
-                    "-movflags", "+faststart", tmp_file
-                ]
-            res = subprocess.call(cmd)
-            if res == 0 and os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 10000:
-                os.replace(tmp_file, out_file)
-                return
-
-        yt_url = "https://" + "www." + "youtube" + ".com/watch?v=" + vid_real
-        raw_mp4 = os.path.join(temp_dir, f"raw_{vid_real}.mp4")
-        subprocess.call(["yt-dlp", "--no-part", "--no-playlist", "-f", "18/worst[ext=mp4]/worst", "-o", raw_mp4, yt_url])
-        if os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 10000:
-            res = subprocess.call([
-                "ffmpeg", "-y", "-i", raw_mp4,
-                "-t", "1800", "-vf", "scale=320:180", "-r", "20",
-                "-c:v", "libx264", "-preset", "ultrafast",
-                "-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-b:v", "220k",
-                "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "48k", "-ac", "1", "-ar", "22050",
-                "-movflags", "+faststart", tmp_file
-            ])
-            try: os.remove(raw_mp4)
-            except Exception: pass
-            if res == 0 and os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 10000:
-                os.replace(tmp_file, out_file)
-                return
-
-        fallidos.add(vid_real)
-    except Exception:
-        fallidos.add(vid_real)
+        url = f"https://youtube.com{video_id}"
+        cmd = [
+            "yt-dlp",
+            *get_cookie_args(),
+            "--no-playlist",
+            "--no-warnings",
+            "-f", "18/best[ext=mp4][acodec!=none][vcodec!=none]/best[ext=mp4]",
+            "-o", salida_mp4,
+            url
+        ]
+        subprocess.run(cmd, check=True, timeout=180)
+    except Exception as e:
+        print("Error descargando:", e)
+        fallidos.add(video_id)
     finally:
-        en_proceso.discard(vid_real)
+        en_proceso.discard(video_id)
 
 class FoxTubeHandler(BaseHTTPRequestHandler):
+    def send_cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_cors()
+        self.end_headers()
+
     def do_GET(self):
         parsed = urlparse(self.path)
-        params = parse_qs(parsed.query)
+        qs = parse_qs(parsed.query)
 
-        if parsed.path == "/":
-            self.responder_json({"status": "FoxTube Piped+YTDLP Hybrid Online"})
-
-        elif parsed.path == "/search":
-            q = params.get("q", ["musica"])[0]
-            for base in PIPED_INSTANCES:
-                try:
-                    req = urllib.request.Request(f"{base}/search?q={quote(q)}&filter=videos", headers={"User-Agent": "Mozilla/5.0"})
-                    raw = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", errors="ignore")
-                    data = json.loads(raw)
-                    videos = []
-                    for item in data.get("items", []):
-                        url_v = item.get("url", "")
-                        if "v=" in url_v:
-                            eid = url_v.split("v=")[-1][:11]
-                            if len(eid) == 11:
-                                videos.append({
-                                    "id": eid,
-                                    "title": item.get("title", "Sin titulo"),
-                                    "author": item.get("uploaderName", "YouTube"),
-                                    "views": str(item.get("views") or 0) + " vistas"
-                                })
-                    if videos:
-                        self.responder_json(videos[:12])
-                        return
-                except Exception:
-                    continue
-
+        if parsed.path == "/search":
+            q = qs.get("q", ["popular"])[0]
+            resultados = []
             try:
-                cmd = ["yt-dlp", f"ytsearch12:{q}", "--dump-single-json", "--flat-playlist", "--no-warnings"]
-                res = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
-                data = json.loads(res)
-                videos = []
-                for e in data.get("entries", []):
-                    eid = e.get("id", "")
-                    if len(eid) == 11:
-                        videos.append({
-                            "id": eid,
-                            "title": e.get("title", "Sin titulo"),
-                            "author": e.get("uploader", "YouTube"),
-                            "views": str(e.get("view_count") or 0) + " vistas"
-                        })
-                self.responder_json(videos)
-            except Exception:
-                self.responder_json([])
+                cmd = [
+                    "yt-dlp",
+                    *get_cookie_args(),
+                    "--flat-playlist",
+                    "--dump-single-json",
+                    "--no-warnings",
+                    f"ytsearch16:{q}"
+                ]
+                out = subprocess.check_output(cmd, timeout=25).decode("utf-8", errors="ignore")
+                data = json.loads(out)
+                for entry in data.get("entries", []):
+                    vid = entry.get("id")
+                    if not vid:
+                        continue
+                    vistas = entry.get("view_count") or 0
+                    resultados.append({
+                        "id": vid,
+                        "title": entry.get("title") or "Video",
+                        "author": entry.get("uploader") or entry.get("channel") or "Canal",
+                        "views": f"{vistas:,} vistas" if vistas else "FoxTube"
+                    })
+            except Exception as e:
+                print("Error search:", e)
 
-        elif parsed.path == "/prepare":
-            vid_real = limpiar_id(params.get("id", [""])[0])
-            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid_real}.mp4")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_cors()
+            self.end_headers()
+            self.wfile.write(json.dumps(resultados).encode("utf-8"))
+            return
 
-            if os.path.exists(out_file) and os.path.getsize(out_file) > 10000:
-                self.responder_json({"status": "ready"})
-            elif vid_real in fallidos:
-                fallidos.discard(vid_real)
-                self.responder_json({"status": "error"})
-            else:
-                if vid_real not in en_proceso:
-                    en_proceso.add(vid_real)
-                    threading.Thread(target=convertir_en_segundo_plano, args=(vid_real,), daemon=True).start()
-                self.responder_json({"status": "working"})
-
-        elif parsed.path == "/stream":
-            vid_real = limpiar_id(params.get("id", [""])[0])
-            out_file = os.path.join(tempfile.gettempdir(), f"pocket_{vid_real}.mp4")
-            if os.path.exists(out_file):
-                size = os.path.getsize(out_file)
-                self.send_response(200)
-                self.send_header("Content-Type", "video/mp4")
-                self.send_header("Content-Length", str(size))
-                self.end_headers()
-                with open(out_file, "rb") as f:
-                    self.wfile.write(f.read())
-
-        elif parsed.path == "/thumb":
-            vid_real = limpiar_id(params.get("id", [""])[0])
+        if parsed.path == "/thumb":
+            vid = qs.get("id", [""])[0]
+            thumb_url = f"https://ytimg.com{vid}/hqdefault.jpg"
             try:
-                url_img = "https://" + "i." + "ytimg" + ".com/vi/" + vid_real + "/mqdefault.jpg"
-                img = urllib.request.urlopen(url_img, timeout=10).read()
+                req = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    img_bytes = resp.read()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
-                self.send_header("Content-Length", str(len(img)))
+                self.send_cors()
                 self.end_headers()
-                self.wfile.write(img)
+                self.wfile.write(img_bytes)
             except Exception:
                 self.send_response(404)
                 self.end_headers()
+            return
 
-    def responder_json(self, obj):
-        body = json.dumps(obj).encode("utf-8")
+        if parsed.path == "/prepare":
+            vid = qs.get("id", [""])[0]
+            salida = os.path.join(tempfile.gettempdir(), f"fox_{vid}.mp4")
+            if os.path.exists(salida) and os.path.getsize(salida) > 10000:
+                estado = "ready"
+            elif vid in fallidos:
+                estado = "error"
+            else:
+                if vid not in en_proceso:
+                    threading.Thread(target=descargar_en_fondo, args=(vid, salida), daemon=True).start()
+                estado = "preparing"
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_cors()
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": estado}).encode("utf-8"))
+            return
+
+        if parsed.path == "/stream":
+            vid = qs.get("id", [""])[0]
+            salida = os.path.join(tempfile.gettempdir(), f"fox_{vid}.mp4")
+            if not os.path.exists(salida) or os.path.getsize(salida) < 10000:
+                descargar_en_fondo(vid, salida)
+
+            if os.path.exists(salida) and os.path.getsize(salida) > 10000:
+                file_size = os.path.getsize(salida)
+                range_header = self.headers.get("Range")
+                if range_header:
+                    byte1, byte2 = 0, None
+                    m = range_header.replace("bytes=", "").split("-")
+                    if m[0]:
+                        byte1 = int(m[0])
+                    if len(m) > 1 and m[1]:
+                        byte2 = int(m[1])
+                    if byte2 is None or byte2 >= file_size:
+                        byte2 = file_size - 1
+                    length = byte2 - byte1 + 1
+
+                    self.send_response(206)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {byte1}-{byte2}/{file_size}")
+                    self.send_header("Content-Length", str(length))
+                    self.send_cors()
+                    self.end_headers()
+                    with open(salida, "rb") as f:
+                        f.seek(byte1)
+                        self.wfile.write(f.read(length))
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(file_size))
+                    self.send_cors()
+                    self.end_headers()
+                    with open(salida, "rb") as f:
+                        self.wfile.write(f.read())
+            else:
+                self.send_response(404)
+                self.send_cors()
+                self.end_headers()
+            return
+
         self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_cors()
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(b"FoxTube Server OK")
 
-puerto = int(os.environ.get("PORT", 10000))
-print(f"Servidor FoxTube HIBRIDO PIPED+YTDLP corriendo en puerto {puerto}...")
-ThreadedHTTPServer(("0.0.0.0", puerto), FoxTubeHandler).serve_forever()
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 10000))
+    print(f"Servidor FoxTube escuchando en puerto {port}")
+    ThreadedHTTPServer(("0.0.0.0", port), FoxTubeHandler).serve_forever()
