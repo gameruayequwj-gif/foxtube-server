@@ -30,7 +30,7 @@ def descargar_en_fondo(video_id, salida_mp4):
     en_proceso.add(video_id)
     fallidos.discard(video_id)
     try:
-        url = f"https://youtube.com{video_id}"
+        url = "https://" + "www." + "youtube" + ".com/watch?v=" + video_id"
         cmd = [
             "yt-dlp",
             *get_cookie_args(),
