@@ -1,7 +1,7 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
-from urllib.parse import urlparse, parse_qs, quote
-import json, subprocess, urllib.request, os, tempfile, threading, glob
+from urllib.parse import urlparse, parse_qs
+import json, subprocess, urllib.request, os, tempfile, threading
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
@@ -9,13 +9,10 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 en_proceso = set()
 fallidos = set()
 
-PIPED_INSTANCES = [
-    "https://kavin.rocks",
-    "https://adminforge.de",
-    "https://private.coffee",
-    "https://ducks.party",
-    "https://tokhmi.xyz"
-]
+def limpiar_id(vid):
+    if vid.startswith("RD") and len(vid) >= 13:
+        return vid[2:13]
+    return vid
 
 def get_cookie_args():
     if os.path.exists("/etc/secrets/cookies.txt"):
@@ -30,7 +27,7 @@ def descargar_en_fondo(video_id, salida_mp4):
     en_proceso.add(video_id)
     fallidos.discard(video_id)
     try:
-        url = "https://" + "www." + "youtube" + ".com/watch?v=" + video_id"
+        url = "https://" + "www." + "youtube" + ".com/watch?v=" + video_id
         cmd = [
             "yt-dlp",
             *get_cookie_args(),
@@ -77,7 +74,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
                 out = subprocess.check_output(cmd, timeout=25).decode("utf-8", errors="ignore")
                 data = json.loads(out)
                 for entry in data.get("entries", []):
-                    vid = entry.get("id")
+                    vid = limpiar_id(entry.get("id") or "")
                     if not vid:
                         continue
                     vistas = entry.get("view_count") or 0
@@ -98,7 +95,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/thumb":
-            vid = qs.get("id", [""])[0]
+            vid = limpiar_id(qs.get("id", [""])[0])
             thumb_url = f"https://ytimg.com{vid}/hqdefault.jpg"
             try:
                 req = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -115,7 +112,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/prepare":
-            vid = qs.get("id", [""])[0]
+            vid = limpiar_id(qs.get("id", [""])[0])
             salida = os.path.join(tempfile.gettempdir(), f"fox_{vid}.mp4")
             if os.path.exists(salida) and os.path.getsize(salida) > 10000:
                 estado = "ready"
@@ -134,7 +131,7 @@ class FoxTubeHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/stream":
-            vid = qs.get("id", [""])[0]
+            vid = limpiar_id(qs.get("id", [""])[0])
             salida = os.path.join(tempfile.gettempdir(), f"fox_{vid}.mp4")
             if not os.path.exists(salida) or os.path.getsize(salida) < 10000:
                 descargar_en_fondo(vid, salida)
